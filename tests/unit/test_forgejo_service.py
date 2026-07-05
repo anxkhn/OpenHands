@@ -6,6 +6,7 @@ from pydantic import SecretStr
 
 from openhands.app_server.integrations.forgejo.forgejo_service import ForgejoService
 from openhands.app_server.integrations.service_types import (
+    Comment,
     ProviderType,
     Repository,
     RequestMethod,
@@ -271,3 +272,53 @@ async def test_request_reviewers_empty_list(forgejo_service):
     await forgejo_service.request_reviewers('org/project', 5, [])
 
     forgejo_service._make_request.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_get_issue_comments_uses_issues_endpoint(forgejo_service):
+    mock_comments = [
+        {
+            'id': 1,
+            'body': 'First',
+            'user': {'login': 'alice'},
+            'created_at': '2024-01-01T10:00:00+00:00',
+            'updated_at': '2024-01-01T10:00:00+00:00',
+        },
+    ]
+    forgejo_service._make_request = AsyncMock(return_value=(mock_comments, {}))
+
+    comments = await forgejo_service.get_issue_comments('org/project', 7)
+
+    assert [c.id for c in comments] == ['1']
+    assert all(isinstance(c, Comment) for c in comments)
+    called_url = forgejo_service._make_request.call_args[0][0]
+    assert called_url == (
+        f'{forgejo_service.BASE_URL}/repos/org/project/issues/7/comments'
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_pr_comments_uses_issues_endpoint(forgejo_service):
+    """Forgejo/Gitea serve PR discussion comments through the issue comment
+    model, so ``get_pr_comments`` must hit ``issues/{index}/comments``; the
+    ``pulls/{index}/comments`` route does not exist and returns 404."""
+    mock_comments = [
+        {
+            'id': 2,
+            'body': 'Nice work',
+            'user': {'login': 'bob'},
+            'created_at': '2024-01-01T11:00:00+00:00',
+            'updated_at': '2024-01-01T11:00:00+00:00',
+        },
+    ]
+    forgejo_service._make_request = AsyncMock(return_value=(mock_comments, {}))
+
+    comments = await forgejo_service.get_pr_comments('org/project', 42)
+
+    assert [c.id for c in comments] == ['2']
+    assert all(isinstance(c, Comment) for c in comments)
+    called_url = forgejo_service._make_request.call_args[0][0]
+    assert called_url == (
+        f'{forgejo_service.BASE_URL}/repos/org/project/issues/42/comments'
+    )
+    assert '/pulls/' not in called_url

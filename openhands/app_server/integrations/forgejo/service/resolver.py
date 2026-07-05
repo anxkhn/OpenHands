@@ -55,7 +55,11 @@ class ForgejoResolverMixin(ForgejoMixinBase):
         max_comments: int = 50,
     ) -> list[Comment]:
         owner, repo = self._split_repo(repository)
-        url = self._build_repo_api_url(owner, repo, 'pulls', str(pr_number), 'comments')
+        # Forgejo/Gitea serve pull-request discussion comments through the shared
+        # issue comment model; there is no ``pulls/{index}/comments`` route.
+        url = self._build_repo_api_url(
+            owner, repo, 'issues', str(pr_number), 'comments'
+        )
         per_page = min(max_comments, 50)
         params = {
             'page': '1',
