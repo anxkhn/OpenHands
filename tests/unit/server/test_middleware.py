@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -199,3 +200,52 @@ async def test_in_memory_rate_limiter_client_none():
     rate_limiter = InMemoryRateLimiter()
     result = await rate_limiter(request)
     assert result is True
+
+
+def test_in_memory_rate_limiter_drops_emptied_keys():
+    """_clean_old_requests should evict keys whose window has fully expired.
+
+    Otherwise every client IP ever seen leaves a lingering (empty) entry in
+    ``history``, leaking memory for the lifetime of the process-wide limiter.
+    """
+    rate_limiter = InMemoryRateLimiter(requests=10, seconds=1)
+    stale = datetime.now() - timedelta(seconds=rate_limiter.seconds + 1)
+    rate_limiter.history['1.2.3.4'] = [stale]
+    rate_limiter.history['5.6.7.8'] = [stale, stale]
+
+    rate_limiter._clean_old_requests()
+
+    assert '1.2.3.4' not in rate_limiter.history
+    assert '5.6.7.8' not in rate_limiter.history
+    assert len(rate_limiter.history) == 0
+
+
+def test_in_memory_rate_limiter_keeps_recent_keys():
+    """Keys with timestamps still inside the window must be retained (and pruned)."""
+    rate_limiter = InMemoryRateLimiter(requests=10, seconds=60)
+    recent = datetime.now()
+    stale = datetime.now() - timedelta(seconds=rate_limiter.seconds + 1)
+    rate_limiter.history['9.9.9.9'] = [stale, recent]
+
+    rate_limiter._clean_old_requests()
+
+    assert rate_limiter.history['9.9.9.9'] == [recent]
+
+
+async def test_in_memory_rate_limiter_does_not_accumulate_distinct_clients():
+    """Serving many distinct client IPs must not grow ``history`` without bound."""
+    rate_limiter = InMemoryRateLimiter(requests=10, seconds=1, sleep_seconds=0)
+
+    base = datetime(2024, 1, 1, 0, 0, 0)
+    for i in range(100):
+        # Each client hits once, one hour apart, so earlier clients' windows have
+        # long expired by the time later clients arrive.
+        now = base + timedelta(hours=i)
+        with patch('openhands.app_server.middleware.datetime') as mock_datetime:
+            mock_datetime.now.return_value = now
+            request = Request({'type': 'http', 'client': (f'10.0.0.{i}', 12345)})
+            await rate_limiter(request)
+
+    # Only the most recent client should remain tracked.
+    assert len(rate_limiter.history) == 1
+    assert '10.0.0.99' in rate_limiter.history

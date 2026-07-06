@@ -87,16 +87,25 @@ class InMemoryRateLimiter:
         self.sleep_seconds = sleep_seconds
         self.history = defaultdict(list)
 
-    def _clean_old_requests(self, key: str) -> None:
+    def _clean_old_requests(self) -> None:
         now = datetime.now()
         cutoff = now - timedelta(seconds=self.seconds)
-        self.history[key] = [ts for ts in self.history[key] if ts > cutoff]
+        # Prune expired timestamps for every tracked client and drop keys whose
+        # window is now empty. Without this the map keeps one entry per client IP
+        # ever seen (stale keys are never revisited, and emptied lists linger),
+        # so the process-wide singleton leaks memory unboundedly over its lifetime.
+        for tracked_key in list(self.history.keys()):
+            recent = [ts for ts in self.history[tracked_key] if ts > cutoff]
+            if recent:
+                self.history[tracked_key] = recent
+            else:
+                del self.history[tracked_key]
 
     async def __call__(self, request: Request) -> bool:
         key = request.client.host if request.client else 'unknown'
         now = datetime.now()
 
-        self._clean_old_requests(key)
+        self._clean_old_requests()
 
         self.history[key].append(now)
 
